@@ -1,0 +1,39 @@
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+body {
+  pointer-events: none;
+}
+
+#layer {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  /* visibility:hidden keeps items in layout so getBoundingClientRect works correctly */
+  visibility: hidden;
+}
+
+#layer.active {
+  visibility: visible;
+}
+
+.danmaku {
+  position: absolute;
+  left: 0;
+  transform: translateX(0);
+  white-space: pre;
+  user-select: none;
+  pointer-events: auto;
+  cursor: pointer;
+  font-family: 'Microsoft YaHei', 'Segoe UI', sans-serif;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
