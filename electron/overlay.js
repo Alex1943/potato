@@ -5,6 +5,7 @@ let oscillator = null;
 let gainNode = null;
 let beepInterval = null;
 let activeAnimations = [];
+let activeTimeouts = [];
 let renderGeneration = 0;
 
 function stopSound() {
@@ -60,6 +61,11 @@ function startSound() {
 function clearDanmaku() {
   renderGeneration += 1;
 
+  for (const timer of activeTimeouts) {
+    clearTimeout(timer);
+  }
+  activeTimeouts = [];
+
   for (const animation of activeAnimations) {
     animation.cancel();
   }
@@ -92,119 +98,185 @@ document.addEventListener('mousemove', (e) => {
   setIgnoreMouse(!(el && el.classList.contains('danmaku')));
 });
 
-function spawnDanmaku(text, settings) {
-  clearDanmaku();
-  const generation = renderGeneration;
+function pickLaneIndicesStratified(totalLanes, laneCount) {
+  if (totalLanes <= 1 || laneCount <= 1) return [0];
+  const step = totalLanes / laneCount;
+  const indices = [];
+  for (let i = 0; i < laneCount; i++) {
+    const base = i * step;
+    const jitter = (Math.random() - 0.5) * step * 0.45;
+    const idx = Math.max(0, Math.min(totalLanes - 1, Math.round(base + jitter)));
+    indices.push(idx);
+  }
 
-  const count    = Math.max(1, Number(settings.count    || 6));
-  const speed    = Math.max(60, Number(settings.speed   || 280));
-  const sparsity = Math.max(0.1, Math.min(1, Number(settings.sparsity || 0.1)));
-  const parsedFontSize = Number(settings.fontSize);
-  const fontSize = Math.min(Math.floor(window.innerHeight), Math.max(16, Number.isFinite(parsedFontSize) ? parsedFontSize : 64));
+  // 去重后补齐（极端情况下 step/jitter 可能导致重复）
+  const uniq = Array.from(new Set(indices));
+  while (uniq.length < laneCount) {
+    const candidate = Math.floor(Math.random() * totalLanes);
+    if (!uniq.includes(candidate)) uniq.push(candidate);
+  }
 
-  const laneGap    = Math.max(2, Math.round(fontSize * 0.08));
-  const laneHeight = fontSize + laneGap;
-  const totalLanes = Math.max(1, Math.floor((window.innerHeight + laneGap) / laneHeight));
+  // 打乱，避免第一批弹幕在 y 上顺序对齐
+  uniq.sort(() => Math.random() - 0.5);
+  return uniq.slice(0, laneCount);
+}
 
-  // ── 用探针元素在 DOM 里量出真实文字宽度 ──────────────────────────
+function measureTextWidth(text, fontSize) {
   const probe = document.createElement('div');
   probe.className = 'danmaku';
   probe.textContent = text;
   probe.style.cssText = `font-size:${fontSize}px;line-height:1;white-space:nowrap;visibility:hidden;position:absolute;top:-9999px;left:0`;
   layer.appendChild(probe);
-  const textWidth = Math.max(16, probe.getBoundingClientRect().width);
+  const width = Math.max(16, probe.getBoundingClientRect().width);
   probe.remove();
+  return width;
+}
 
+function scheduleTimer(fn, delay) {
+  const id = window.setTimeout(() => {
+    activeTimeouts = activeTimeouts.filter((timer) => timer !== id);
+    fn();
+  }, delay);
+  activeTimeouts.push(id);
+}
+
+function spawnSingleDanmaku({
+  text,
+  color,
+  shadow,
+  fontSize,
+  speed,
+  textWidth,
+  laneY,
+  generation,
+  delayMs,
+}) {
   if (generation !== renderGeneration) return;
 
-  // ── 计算使用的行数（activeLaneCount）────────────────────────────
-  // sparsity 决定弹幕在垂直方向上铺多大范围的屏幕
-  //   sparsity=0.1 → 仅用 ~10% 的屏幕行，弹幕集中
-  //   sparsity=1.0 → 全屏所有行均可使用，弹幕分散
-  const activeLaneCount = Math.max(1, Math.min(totalLanes, Math.round(totalLanes * sparsity)));
+  const item = document.createElement('div');
+  item.className = 'danmaku';
+  item.textContent = text;
+  item.style.top = `${laneY}px`;
+  item.style.fontSize = `${fontSize}px`;
+  item.style.lineHeight = '1';
+  item.style.whiteSpace = 'nowrap';
+  item.style.color = color;
+  item.style.opacity = '0';
+  item.style.textShadow = shadow ? '0 3px 10px rgba(0,0,0,0.8)' : 'none';
+  item.addEventListener('click', dismissReminder);
 
-  // 从全屏均匀采样 activeLaneCount 行，带轻微随机抖动，保证分散覆盖
-  const selectedLanes = [];
-  const step = totalLanes / activeLaneCount;
-  for (let i = 0; i < activeLaneCount; i++) {
-    const base   = Math.round(i * step);
-    const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(step * 0.4)));
-    selectedLanes.push(Math.min(totalLanes - 1, base + jitter));
-  }
-  selectedLanes.sort(() => Math.random() - 0.5); // 打乱让行序随机
+  const startX = window.innerWidth + 32;
+  const endX = -(textWidth + 40);
+  const distance = startX - endX;
+  const duration = Math.max(2500, (distance / speed) * 1000);
 
-  // ── 生成 count 条弹幕，轮流分配到各行 ──────────────────────────
-  // 同一行的多条按时序错开，间距 = textWidth * spacing 系数 / speed
-  const laneCounters  = new Array(activeLaneCount).fill(0);
-  const itemsToAnimate = [];
+  item.style.transform = `translate3d(${startX}px, 0, 0)`;
+  layer.appendChild(item);
 
-  for (let i = 0; i < count; i++) {
-    const laneIdx     = i % activeLaneCount;
-    const lane        = selectedLanes[laneIdx];
-    const laneOrderIdx = laneCounters[laneIdx];
-    laneCounters[laneIdx]++;
-
-    const item = document.createElement('div');
-    item.className = 'danmaku';
-    item.textContent = text;
-    item.style.top        = `${lane * laneHeight}px`;
-    item.style.fontSize   = `${fontSize}px`;
-    item.style.lineHeight = '1';
-    item.style.whiteSpace = 'nowrap';
-    item.style.color      = settings.color || '#ffe082';
-    item.style.visibility = 'hidden';
-    item.style.textShadow = settings.shadow ? '0 3px 10px rgba(0,0,0,0.8)' : 'none';
-    item.addEventListener('click', dismissReminder);
-    layer.appendChild(item);
-
-    if (generation !== renderGeneration) {
-      layer.innerHTML = '';
-      return;
-    }
-
-    const startX   = window.innerWidth + 24;
-    const endX     = -(textWidth + 40);           // 确保完全滚出左侧
-    const distance = startX - endX;
-    const duration = Math.max(2200, (distance / speed) * 1000);
-
-    // 同行错开：相邻两条间距 = textWidth * (1.2~1.5) 个像素 ÷ speed = 毫秒数
-    const spacingPx = textWidth * (1.2 + Math.random() * 0.3);
-    const laneDelay = Math.round(laneOrderIdx * spacingPx / speed * 1000);
-
-    item.style.transform = `translateX(${startX}px)`;
-    itemsToAnimate.push({ item, endX, duration, delay: laneDelay });
-  }
-
-  if (itemsToAnimate.length > 0 && generation === renderGeneration) {
-    layer.classList.add('active');
+  scheduleTimer(() => {
+    if (generation !== renderGeneration || !item.isConnected) return;
 
     requestAnimationFrame(() => {
-      if (generation !== renderGeneration) return;
+      if (generation !== renderGeneration || !item.isConnected) return;
+      item.style.opacity = '1';
 
-      for (const { item, endX, duration, delay } of itemsToAnimate) {
-        const startX = Number(item.style.transform.replace(/[^-\d.]/g, '')) || window.innerWidth;
-        item.style.visibility = 'visible';
+      const animation = item.animate(
+        [{ transform: `translate3d(${startX}px, 0, 0)` }, { transform: `translate3d(${endX}px, 0, 0)` }],
+        { duration, easing: 'linear', fill: 'forwards' },
+      );
 
-        const animation = item.animate(
-          [{ transform: item.style.transform }, { transform: `translateX(${endX}px)` }],
-          { duration, delay, easing: 'linear', fill: 'both' },
-        );
+      activeAnimations.push(animation);
+      animation.onfinish = () => {
+        item.remove();
+        activeAnimations = activeAnimations.filter((a) => a !== animation);
+      };
+    });
+  }, Math.max(0, delayMs));
+}
 
-        activeAnimations.push(animation);
-        animation.onfinish = () => {
-          if (generation !== renderGeneration) return;
-          item.remove();
-          activeAnimations = activeAnimations.filter((a) => a !== animation);
-        };
-      }
+function spawnDanmaku(text, settings) {
+  clearDanmaku();
+  const generation = renderGeneration;
+
+  const count = Math.max(1, Number(settings.count || 6));
+  const speed = Math.max(60, Number(settings.speed || 280));
+  const sparsity = Math.max(0.1, Math.min(1, Number(settings.sparsity || 0.1)));
+  const parsedFontSize = Number(settings.fontSize);
+  const fontSize = Math.min(
+    Math.floor(window.innerHeight),
+    Math.max(16, Number.isFinite(parsedFontSize) ? parsedFontSize : 64),
+  );
+
+  const laneGap = Math.max(4, Math.round(fontSize * 0.14));
+  const laneHeight = fontSize + laneGap;
+  const totalLanes = Math.max(1, Math.floor((window.innerHeight + laneGap) / laneHeight));
+
+  // 留白不要通过“删掉某些行”实现，避免出现整行空白条纹
+  // 这里只根据弹幕总量决定用多少个 y 轨道来分散，sparsity 只控制密度（时间间隔）
+  const laneCount = Math.max(1, Math.min(totalLanes, count));
+  const laneIndices = pickLaneIndicesStratified(totalLanes, laneCount);
+  const textWidth = measureTextWidth(text, fontSize);
+  const color = settings.color || '#ffe082';
+  const shadow = Boolean(settings.shadow);
+
+  if (generation !== renderGeneration) return;
+  layer.classList.add('active');
+
+  // sparsity 控制“整体密度/节奏”，而不是控制“哪些行被允许使用”
+  // sparsity 越小（留白越多）=> 间隔越大 => 并发越少（密度下降）
+  const blankFactor = 1 - sparsity; // 0..0.9
+  const densityTimeMultiplier = Math.max(1, Math.min(3.5, 1 + blankFactor * 1.6));
+
+  // 计算同一轨道的最小安全分离时间，避免同轨重叠
+  const minSepRatio = 1.25; // 再加固：尽量保证前后文本左边界间距 >= 文本宽度
+  const maxSepRatio = 1.5;
+  const sepRatio = minSepRatio + Math.random() * (maxSepRatio - minSepRatio);
+  const sepPx = Math.max(16, textWidth * sepRatio);
+  const sepTimeBaseMs = Math.round((sepPx / speed) * 1000);
+  const sepTimeMs = Math.max(240, Math.round(sepTimeBaseMs * densityTimeMultiplier));
+
+  // 每个轨道一个随机初始偏移，避免第一排/首帧整齐对齐
+  const laneInitialOffset = {};
+  const laneSep = {};
+  for (const laneIndex of laneIndices) {
+    laneInitialOffset[laneIndex] = Math.floor(Math.random() * 800);
+    // 在同一轨道内部保持固定分离；避免出现小于 sepTimeMs 的下探导致重叠
+    const perLaneMul = 1 + Math.random() * 0.12;
+    laneSep[laneIndex] = Math.max(240, Math.round(sepTimeMs * perLaneMul));
+  }
+
+  const laneCounters = new Array(totalLanes).fill(0);
+
+  const maxY = Math.max(0, window.innerHeight - fontSize);
+  const yJitterRange = laneGap * 0.55; // 轨道内轻微错位，避免行对齐又不跨行
+
+  for (let i = 0; i < count; i++) {
+    const laneIndex = laneIndices[i % laneCount];
+    const orderOnLane = laneCounters[laneIndex]++;
+
+    const laneYCenter = laneIndex * laneHeight;
+    const laneJitter = (Math.random() - 0.5) * yJitterRange;
+    const laneY = Math.max(0, Math.min(maxY, laneYCenter + laneJitter));
+
+    const delayMs = laneInitialOffset[laneIndex] + orderOnLane * laneSep[laneIndex];
+
+    spawnSingleDanmaku({
+      text,
+      color,
+      shadow,
+      fontSize,
+      speed,
+      textWidth,
+      laneY,
+      generation,
+      delayMs,
     });
   }
 
-  // 延迟 1 秒播放音效，先出弹幕再出声
   if (settings.sound) {
-    window.setTimeout(() => {
+    scheduleTimer(() => {
       if (generation === renderGeneration) startSound();
-    }, 1000);
+    }, 900 + Math.floor(Math.random() * 200));
   }
 }
 

@@ -205,7 +205,10 @@ function App() {
   return (
     <main className="app-shell">
       <header className="window-titlebar">
-        <div className="title-drag">Focus Danmaku Timer</div>
+        <div className="title-drag">
+          <span>Focus Danmaku Timer</span>
+          <span className="title-by-cursor">by cursor</span>
+        </div>
         <div className="title-actions">
           <button className="title-btn" onClick={() => hasApi && window.timerApi.minimizeWindow()}>
             -

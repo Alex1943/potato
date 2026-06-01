@@ -471,6 +471,15 @@ function bindIpc() {
 
   ipcMain.handle('timer:update-settings', (_, settings) => {
     runtime.settings = { ...runtime.settings, ...sanitizeSettings(settings || {}) };
+    if (reminderVisible) {
+      const task = getCurrentTask();
+      const text = task?.type === 'rest' ? runtime.settings.restText : runtime.settings.workText;
+      emitReminder({
+        text,
+        type: task?.type || 'work',
+        settings: runtime.settings,
+      });
+    }
     saveConfig();
     emitState();
     return getStateSnapshot();

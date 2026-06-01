@@ -33,7 +33,16 @@
   padding: 0 12px;
   font-size: 0.85rem;
   letter-spacing: 0.06em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
   user-select: none;
+}
+
+.title-by-cursor {
+  font-size: 0.78rem;
+  opacity: 0.52;
+  letter-spacing: 0.1em;
 }
 
 .title-actions {
