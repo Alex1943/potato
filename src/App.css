@@ -30,10 +30,21 @@
 
 .title-drag {
   flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   padding: 0 12px;
   font-size: 0.85rem;
   letter-spacing: 0.06em;
   user-select: none;
+}
+
+.title-credit {
+  font-size: 0.76rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(236, 242, 255, 0.52);
 }
 
 .title-actions {
