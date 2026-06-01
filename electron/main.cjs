@@ -303,13 +303,10 @@ function createMainWindow() {
   });
 
   const distEntry = path.join(__dirname, '..', 'dist', 'index.html');
-  const rendererUrl = process.env.VITE_DEV_SERVER_URL;
-  if (rendererUrl) {
-    mainWindow.loadURL(rendererUrl);
+  if (isDev) {
+    mainWindow.loadURL('http://localhost:5173');
   } else if (fs.existsSync(distEntry)) {
     mainWindow.loadFile(distEntry);
-  } else if (isDev) {
-    mainWindow.loadURL('http://localhost:5173');
   } else {
     throw new Error(`Renderer entry not found: ${distEntry}`);
   }

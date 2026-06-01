@@ -381,7 +381,7 @@ function App() {
 
           <div className="setting-row two-columns">
             <label className="sparsity-label">
-              <span>画面留白 (0.1~1.0)</span>
+              <span>弹幕密度</span>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <input
                   type="range"

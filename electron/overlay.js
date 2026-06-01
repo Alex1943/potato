@@ -154,6 +154,7 @@ function spawnDanmaku(text, settings) {
     item.style.color      = settings.color || '#ffe082';
     item.style.visibility = 'hidden';
     item.style.textShadow = settings.shadow ? '0 3px 10px rgba(0,0,0,0.8)' : 'none';
+    item.style.transform = `translateX(${window.innerWidth + 24}px)`;
     item.addEventListener('click', dismissReminder);
     layer.appendChild(item);
 
