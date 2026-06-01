@@ -98,13 +98,15 @@ function spawnDanmaku(text, settings) {
 
   const count    = Math.max(1, Number(settings.count    || 6));
   const speed    = Math.max(60, Number(settings.speed   || 280));
-  const sparsity = Math.max(0.1, Math.min(1, Number(settings.sparsity || 0.1)));
+  const density  = Math.max(0.1, Math.min(1, Number(settings.sparsity || 0.1)));
   const parsedFontSize = Number(settings.fontSize);
   const fontSize = Math.min(Math.floor(window.innerHeight), Math.max(16, Number.isFinite(parsedFontSize) ? parsedFontSize : 64));
 
   const laneGap    = Math.max(2, Math.round(fontSize * 0.08));
   const laneHeight = fontSize + laneGap;
   const totalLanes = Math.max(1, Math.floor((window.innerHeight + laneGap) / laneHeight));
+  const screenWidth = window.innerWidth;
+  const entryX = screenWidth + 24;
 
   // ── 用探针元素在 DOM 里量出真实文字宽度 ──────────────────────────
   const probe = document.createElement('div');
@@ -117,13 +119,9 @@ function spawnDanmaku(text, settings) {
 
   if (generation !== renderGeneration) return;
 
-  // ── 计算使用的行数（activeLaneCount）────────────────────────────
-  // sparsity 决定弹幕在垂直方向上铺多大范围的屏幕
-  //   sparsity=0.1 → 仅用 ~10% 的屏幕行，弹幕集中
-  //   sparsity=1.0 → 全屏所有行均可使用，弹幕分散
-  const activeLaneCount = Math.max(1, Math.min(totalLanes, Math.round(totalLanes * sparsity)));
+  // ── 行选择：从全屏均匀采样 activeLaneCount 行 ──────────────────
+  const activeLaneCount = Math.max(1, Math.min(totalLanes, Math.round(totalLanes * density)));
 
-  // 从全屏均匀采样 activeLaneCount 行，带轻微随机抖动，保证分散覆盖
   const selectedLanes = [];
   const step = totalLanes / activeLaneCount;
   for (let i = 0; i < activeLaneCount; i++) {
@@ -131,19 +129,66 @@ function spawnDanmaku(text, settings) {
     const jitter = Math.floor(Math.random() * Math.max(1, Math.floor(step * 0.4)));
     selectedLanes.push(Math.min(totalLanes - 1, base + jitter));
   }
-  selectedLanes.sort(() => Math.random() - 0.5); // 打乱让行序随机
+  selectedLanes.sort(() => Math.random() - 0.5);
 
-  // ── 生成 count 条弹幕，轮流分配到各行 ──────────────────────────
-  // 同一行的多条按时序错开，间距 = textWidth * spacing 系数 / speed
-  const laneCounters  = new Array(activeLaneCount).fill(0);
+  // ── 行调度状态 ─────────────────────────────────────────────────
+  const laneTailExitTime = new Float64Array(activeLaneCount);
+
+  // 列间距：由密度控制，density 越大间距越小
+  //   density=0.1 → gapPx ≈ fontSize * 2.2
+  //   density=0.5 → gapPx ≈ fontSize * 0.8
+  //   density=1.0 → gapPx ≈ fontSize * 0.3
+  const gapPx = fontSize * (0.3 + 1.9 * Math.pow(1 - density, 1.5));
+  // 每行独立随机抖动间距 (±30%)
+  const laneGapJitter = new Float64Array(activeLaneCount);
+  for (let i = 0; i < activeLaneCount; i++) {
+    laneGapJitter[i] = 0.7 + Math.random() * 0.6; // 0.7x ~ 1.3x
+  }
+
+  const now = performance.now();
+  const endX = -(textWidth + 40);
+  const distance = entryX - endX;
+
+  // ── 生成 count 条弹幕 ──────────────────────────────────────────
   const itemsToAnimate = [];
 
   for (let i = 0; i < count; i++) {
-    const laneIdx     = i % activeLaneCount;
-    const lane        = selectedLanes[laneIdx];
-    const laneOrderIdx = laneCounters[laneIdx];
-    laneCounters[laneIdx]++;
+    // 贪心选行：挑"尾部最早离开入口"的行
+    let bestLane = 0;
+    let bestTime = laneTailExitTime[0];
+    for (let j = 1; j < activeLaneCount; j++) {
+      if (laneTailExitTime[j] < bestTime) {
+        bestTime = laneTailExitTime[j];
+        bestLane = j;
+      }
+    }
 
+    const lane = selectedLanes[bestLane];
+
+    // 速度微调 ±10%
+    const speedFactor = 0.9 + Math.random() * 0.2;
+    const danmakuSpeed = speed * speedFactor;
+    const duration = Math.max(2200, Math.round((distance / danmakuSpeed) * 1000));
+
+    // 延迟：该行有前序弹幕时等其尾部离开
+    const delay = Math.max(0, bestTime - now);
+
+    // ── 起始 X 位置：第一轮各行错开，后续轮从右侧进入 ──────────
+    let startX;
+    if (delay === 0) {
+      // 第一轮：按行索引错开初始位置，屏幕内散布
+      const staggerOffset = Math.round(bestLane * screenWidth * 0.4 / Math.max(1, activeLaneCount - 1));
+      startX = Math.max(textWidth, entryX - staggerOffset);
+    } else {
+      startX = entryX;
+    }
+
+    // 更新尾部离开时间
+    const tailReachEntryMs = Math.round((textWidth / distance) * duration);
+    const rowGapMs = Math.round((gapPx * laneGapJitter[bestLane]) / danmakuSpeed * 1000);
+    laneTailExitTime[bestLane] = now + delay + tailReachEntryMs + rowGapMs;
+
+    // 创建 DOM 元素
     const item = document.createElement('div');
     item.className = 'danmaku';
     item.textContent = text;
@@ -154,7 +199,7 @@ function spawnDanmaku(text, settings) {
     item.style.color      = settings.color || '#ffe082';
     item.style.visibility = 'hidden';
     item.style.textShadow = settings.shadow ? '0 3px 10px rgba(0,0,0,0.8)' : 'none';
-    item.style.transform = `translateX(${window.innerWidth + 24}px)`;
+    item.style.transform  = `translateX(${startX}px)`;
     item.addEventListener('click', dismissReminder);
     layer.appendChild(item);
 
@@ -163,19 +208,10 @@ function spawnDanmaku(text, settings) {
       return;
     }
 
-    const startX   = window.innerWidth + 24;
-    const endX     = -(textWidth + 40);           // 确保完全滚出左侧
-    const distance = startX - endX;
-    const duration = Math.max(2200, (distance / speed) * 1000);
-
-    // 同行错开：相邻两条间距 = textWidth * (1.2~1.5) 个像素 ÷ speed = 毫秒数
-    const spacingPx = textWidth * (1.2 + Math.random() * 0.3);
-    const laneDelay = Math.round(laneOrderIdx * spacingPx / speed * 1000);
-
-    item.style.transform = `translateX(${startX}px)`;
-    itemsToAnimate.push({ item, endX, duration, delay: laneDelay });
+    itemsToAnimate.push({ item, endX, duration, delay });
   }
 
+  // ── 启动动画 ───────────────────────────────────────────────────
   if (itemsToAnimate.length > 0 && generation === renderGeneration) {
     layer.classList.add('active');
 
@@ -183,7 +219,7 @@ function spawnDanmaku(text, settings) {
       if (generation !== renderGeneration) return;
 
       for (const { item, endX, duration, delay } of itemsToAnimate) {
-        const startX = Number(item.style.transform.replace(/[^-\d.]/g, '')) || window.innerWidth;
+        const startX = Number(item.style.transform.replace(/[^-\d.]/g, '')) || screenWidth;
         item.style.visibility = 'visible';
 
         const animation = item.animate(
